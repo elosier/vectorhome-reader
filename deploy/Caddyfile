@@ -8,6 +8,11 @@
 # TOTP 2FA), so Caddy no longer does basic_auth. Just keep TLS + the proxy.
 #
 {
+    # On stop/restart, wait at most 2 s for in-flight requests (e.g. SSE streams)
+    # before closing them. Default is to wait forever, and Ubuntu's caddy.service
+    # has TimeoutStopSec=5s -> SIGKILL, unit "failed".
+    grace_period 2s
+
     # Only TCP 8443 is port-forwarded, so disable HTTP/3 (QUIC needs UDP 8443).
     # Without this, browsers try QUIC, can't reach UDP, and stall on load.
     # Remove this block if you also forward UDP 8443.
