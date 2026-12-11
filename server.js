@@ -129,6 +129,12 @@ const intParam = (v, fallback) => {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 
+// SQL condition hiding an item that duplicates an older one (same dup_key, see
+// lib/dedupe.js). Unread and Read-later items are never hidden: duplicates are
+// stored read, so one of those was put back deliberately by the user.
+const notDuplicate = (scope = '') => `(i.dup_key IS NULL OR i.is_read = 0 OR i.is_starred = 1
+  OR NOT EXISTS (SELECT 1 FROM items p WHERE p.dup_key = i.dup_key AND p.id < i.id ${scope}))`;
+
 app.get('/api/items', (req, res) => {
   const { feed_id, category_id, filter = 'unread' } = req.query;
   const where = [];
@@ -136,7 +142,16 @@ app.get('/api/items', (req, res) => {
   if (feed_id) { where.push('i.feed_id = ?'); params.push(intParam(feed_id, 0)); }
   if (category_id) { where.push('f.category_id = ?'); params.push(intParam(category_id, 0)); }
   if (filter === 'unread') where.push('i.is_read = 0');
-  if (filter === 'starred') where.push('i.is_starred = 1');
+  else if (filter === 'starred') where.push('i.is_starred = 1');
+  else {
+    // "All items": show an article carried by several feeds only once.
+    // Duplicates are scoped to the list being viewed, so a single feed's view
+    // still lists everything that feed published.
+    let scope = '';
+    if (feed_id) scope = 'AND p.feed_id = i.feed_id';
+    else if (category_id) { scope = 'AND p.feed_id IN (SELECT id FROM feeds WHERE category_id = ?)'; params.push(intParam(category_id, 0)); }
+    where.push(notDuplicate(scope));
+  }
   // Keyset pagination: only items strictly older than this date. Robust against
   // the unread filter mutating under the reader (offsets would skip rows).
   if (req.query.before) { where.push('COALESCE(i.published_at, i.fetched_at) < ?'); params.push(String(req.query.before)); }
@@ -179,7 +194,7 @@ app.get('/api/search', (req, res) => {
       FROM items_fts s
       JOIN items i ON i.id = s.rowid
       JOIN feeds f ON f.id = i.feed_id
-      WHERE items_fts MATCH ?
+      WHERE items_fts MATCH ? AND ${notDuplicate()}
       ORDER BY s.rank
       LIMIT ? OFFSET ?`).all(match, limit + 1, offset);
   } catch { rows = []; } // malformed MATCH -> no results rather than a 500
@@ -267,7 +282,21 @@ app.patch('/api/feeds/:id', wrap(async (req, res) => {
   res.json({ ok: true, refresh });
 }));
 
+// Before unsubscribing: an unread article in a departing feed may have
+// already-read duplicates in feeds that stay. Hand its unread state to the
+// oldest remaining copy so the article isn't silently lost.
+function handOffUnread(feedIds) {
+  const marks = feedIds.map(() => '?').join(',');
+  db.prepare(`
+    UPDATE items SET is_read = 0 WHERE id IN (
+      SELECT MIN(o.id) FROM items d
+      JOIN items o ON o.dup_key = d.dup_key AND o.feed_id NOT IN (${marks})
+      WHERE d.feed_id IN (${marks}) AND d.is_read = 0 AND d.dup_key IS NOT NULL
+      GROUP BY d.dup_key HAVING SUM(o.is_read = 0) = 0)`).run(...feedIds, ...feedIds);
+}
+
 app.delete('/api/feeds/:id', (req, res) => {
+  handOffUnread([intParam(req.params.id, 0)]);
   db.prepare('DELETE FROM feeds WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });
@@ -276,6 +305,7 @@ app.delete('/api/feeds/:id', (req, res) => {
 app.post('/api/feeds/bulk-delete', (req, res) => {
   const ids = Array.isArray(req.body.ids) ? req.body.ids.filter((n) => Number.isInteger(n)) : [];
   if (!ids.length) return res.json({ removed: 0 });
+  handOffUnread(ids);
   const info = db.prepare(`DELETE FROM feeds WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);
   res.json({ removed: info.changes });
 });

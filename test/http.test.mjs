@@ -111,6 +111,30 @@ test('items pagination: has_more + keyset `before` paging + FTS search', async (
   assert.equal(res.status, 200);
 });
 
+test('duplicates: listed once in All items, kept in each feed view, handed off on unsubscribe', async () => {
+  // Seed directly: two feeds carrying the same article (B's copy is the read duplicate).
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(dbPath);
+  const fa = Number(d.prepare("INSERT INTO feeds (title, feed_url) VALUES ('DupA', 'https://dup.test/a')").run().lastInsertRowid);
+  const fb = Number(d.prepare("INSERT INTO feeds (title, feed_url) VALUES ('DupB', 'https://dup.test/b')").run().lastInsertRowid);
+  const ins = d.prepare("INSERT INTO items (feed_id, guid, title, link, published_at, dup_key, is_read) VALUES (?, ?, 'Zzdup story', 'https://dup.test/s', '2031-01-01T00:00:00.000Z', 'dup.test/s|zzdup story', ?)");
+  ins.run(fa, 'a1', 0); ins.run(fb, 'b1', 1);
+  d.close();
+  const titles = async (qs) => (await (await req('/api/items?limit=200&' + qs)).json()).items.filter((i) => i.title === 'Zzdup story');
+  assert.equal((await titles('filter=all')).length, 1, 'All items shows the article once');
+  assert.equal((await titles('filter=all'))[0].feed_id, fa, 'the first copy is the one shown');
+  assert.equal((await titles('filter=unread')).length, 1);
+  assert.equal((await titles('filter=all&feed_id=' + fb)).length, 1, "a feed's own view still lists its copy");
+  const found = (await (await req('/api/search?q=zzdup')).json()).items;
+  assert.equal(found.length, 1, 'search shows the article once');
+  // Unsubscribing from the feed holding the unread copy hands "unread" to the other.
+  assert.equal((await req('/api/feeds/' + fa, { method: 'DELETE' })).status, 200);
+  const left = await titles('filter=unread');
+  assert.equal(left.length, 1);
+  assert.equal(left[0].feed_id, fb);
+  await req('/api/feeds/' + fb, { method: 'DELETE' });
+});
+
 test('settings: unknown keys are dropped', async () => {
   const r = await req('/api/settings', { method: 'PUT', body: JSON.stringify({ retention_days: 42, evil: 'x' }) });
   const body = await r.json();

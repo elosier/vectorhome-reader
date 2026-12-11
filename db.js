@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { itemDupKey, DUP_KEY_VERSION } from './lib/dedupe.js';
 
 const DB_PATH = process.env.READER_DB || new URL('./data/reader.db', import.meta.url).pathname;
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -95,6 +96,35 @@ const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name)
 if (!itemCols.includes('image_url')) {
   // NULL = not looked up yet, '' = looked up, none found, otherwise the image URL.
   db.exec('ALTER TABLE items ADD COLUMN image_url TEXT');
+}
+if (!itemCols.includes('dup_key')) {
+  // Canonical identity of the article an item points to (see lib/dedupe.js).
+  // Items sharing a key are the same article seen through several feeds; the
+  // lowest id is the one shown, the rest are stored already-read. NULL = never
+  // treated as a duplicate.
+  db.exec('ALTER TABLE items ADD COLUMN dup_key TEXT');
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_items_dupkey ON items(dup_key, id)');
+// (Re)compute every key when the algorithm version changes, then mark read any
+// unread item that duplicates an older one. PRAGMA user_version holds the
+// version the stored keys were computed with (0 on a database that has none).
+if (db.prepare('PRAGMA user_version').get().user_version !== DUP_KEY_VERSION) {
+  const setKey = db.prepare('UPDATE items SET dup_key = ? WHERE id = ?');
+  db.exec('BEGIN');
+  try {
+    for (const r of db.prepare('SELECT id, guid, link, title, dup_key FROM items').all()) {
+      const key = itemDupKey(r);
+      if (key !== r.dup_key) setKey.run(key, r.id);
+    }
+    db.exec(`UPDATE items SET is_read = 1
+             WHERE is_read = 0 AND dup_key IS NOT NULL
+               AND EXISTS (SELECT 1 FROM items p WHERE p.dup_key = items.dup_key AND p.id < items.id)`);
+    db.exec(`PRAGMA user_version = ${Number(DUP_KEY_VERSION)}`);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
 }
 
 // --- Full-text search (FTS5, external-content on items) ---

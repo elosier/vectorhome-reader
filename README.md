@@ -31,6 +31,8 @@ process plus a SQLite file. No native build step (uses Node's built-in `node:sql
 - **Background auto-refresh** every `REFRESH_MINUTES` (default 30), plus a manual ⟳.
 - **Keyboard shortcuts:** `j`/`k` next/prev, `m` toggle read, `s` star.
 - **Full-text search** (SQLite FTS5, diacritics-insensitive, search-as-you-type).
+- **Cross-feed de-duplication** — an article carried by several feeds (or re-issued
+  under a new URL) is shown once; the extra copies are stored already-read.
 - **Infinite scroll** — no article cap; pages load as you read.
 - **PWA** — installable on mobile, app-shell caching, offline reading of loaded articles.
 - **Built-in login** with optional TOTP 2FA (QR enrollment) — see Authentication.
@@ -164,6 +166,7 @@ server.js          Express API + static hosting + background refresh
 db.js              SQLite schema (node:sqlite)
 lib/discover.js    URL → feed: discovery + scraping fallback
 lib/feeds.js       Fetch & parse feeds, persist items
+lib/dedupe.js      Canonical article key for cross-feed duplicate detection
 lib/opml.js        OPML import/export
 public/            Frontend SPA (index.html, app.js, style.css)
 data/reader.db     SQLite database (created on first run)
