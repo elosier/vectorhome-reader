@@ -62,7 +62,7 @@ npm start            # http://localhost:3000
 | `READER_DB`       | `./data/reader.db`   | SQLite database path                     |
 | `READER_USERNAME` | `admin`              | Login username (first-run bootstrap)     |
 | `READER_PASSWORD` | _(unset)_            | First-run login password (hashed into the DB; removable after) |
-| `SESSION_DAYS`    | `30`                 | Session cookie lifetime (days)           |
+| `SESSION_DAYS`    | `60`                 | Log out after this many days without a visit (sliding) |
 | `READER_TRUST_DAYS` | `60`               | "Remember this browser" (skip TOTP) lifetime (days) |
 | `READER_BACKUP_DIR` | _(unset)_          | Nightly gzipped DB snapshots here (7 weekday + 1 monthly slot); unset = disabled |
 | `SOLVER_URL`      | _(unset)_            | FlareSolverr endpoint for Cloudflare-protected feeds (e.g. `http://localhost:8191/v1`) |

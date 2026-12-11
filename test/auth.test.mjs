@@ -87,3 +87,15 @@ test('password change rotates the signing secret (old sessions die)', () => {
   assert.ok(auth.verifyToken(auth.issueToken('tester')), 'fresh session works');
   assert.equal(auth.checkLogin({ username: 'tester', password: 'newpw12345678' }).ok, true);
 });
+
+test('session lifetime is 60 days and explainToken tells why a cookie fails', () => {
+  const t0 = realNow();
+  const tok = at(t0, () => auth.issueToken('tester'));
+  assert.equal(auth.explainToken(tok), 'ok');
+  assert.ok(at(t0 + 59 * 864e5, () => auth.verifyToken(tok)), 'still valid at day 59');
+  assert.equal(at(t0 + 61 * 864e5, () => auth.verifyToken(tok)), null, 'expired at day 61');
+  assert.match(at(t0 + 61 * 864e5, () => auth.explainToken(tok)), /^expired:/);
+  assert.equal(auth.explainToken(undefined), 'none');
+  assert.equal(auth.explainToken('garbage'), 'malformed');
+  assert.equal(auth.explainToken(tok.slice(0, -2) + 'xx'), 'bad_signature');
+});

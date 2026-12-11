@@ -135,6 +135,27 @@ test('duplicates: listed once in All items, kept in each feed view, handed off o
   await req('/api/feeds/' + fb, { method: 'DELETE' });
 });
 
+test('session: renewed (sliding) once a day old, not on every request', async () => {
+  const sessionSet = (r) => (r.headers.getSetCookie?.() || []).some((c) => c.startsWith('vh_session='));
+  // A just-issued session is not re-issued.
+  const fresh = await req('/api/state');
+  assert.equal(fresh.status, 200);
+  assert.equal(sessionSet(fresh), false);
+  // A 2-day-old (still valid) session is re-issued with a full lifetime.
+  const { DatabaseSync } = await import('node:sqlite');
+  const crypto = await import('node:crypto');
+  const d = new DatabaseSync(dbPath, { readOnly: true });
+  const secret = d.prepare("SELECT value FROM auth WHERE key = 'secret'").get().value;
+  d.close();
+  const payload = Buffer.from(JSON.stringify({ u: 'tester', iat: Date.now() - 2 * 864e5, exp: Date.now() + 864e5 })).toString('base64url');
+  const old = `${payload}.${crypto.createHmac('sha256', secret).update(payload).digest('base64url')}`;
+  const r = await fetch(B + '/api/state', { headers: { Cookie: 'vh_session=' + old } });
+  assert.equal(r.status, 200);
+  const set = (r.headers.getSetCookie?.() || []).find((c) => c.startsWith('vh_session='));
+  assert.ok(set, 'renewed cookie sent');
+  assert.match(set, /Max-Age=5184000/);
+});
+
 test('settings: unknown keys are dropped', async () => {
   const r = await req('/api/settings', { method: 'PUT', body: JSON.stringify({ retention_days: 42, evil: 'x' }) });
   const body = await r.json();

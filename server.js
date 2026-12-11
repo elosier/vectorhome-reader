@@ -12,7 +12,6 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0'; // set HOST=127.0.0.1 to expose only via a local reverse proxy
 const REFRESH_MINUTES = Number(process.env.REFRESH_MINUTES || 30);
-const SESSION_MAXAGE = Number(process.env.SESSION_DAYS || 30) * 86400;
 
 auth.bootstrap(); // create the signing secret + (from env) the initial credential
 
@@ -31,6 +30,10 @@ function parseCookies(req) {
 }
 const TRUST_COOKIE = 'vh_trust';
 const TRUST_MAXAGE = auth.trustDays() * 86400;
+const SESSION_MAXAGE = auth.SESSION_DAYS * 86400;
+// Re-issue a session (and a still-valid trust cookie) at most this often while
+// the browser is in use: both lifetimes then count from the LAST visit.
+const SESSION_RENEW_MS = 864e5;
 const isAuthed = (req) => !!auth.verifyToken(parseCookies(req)[SESSION_COOKIE]);
 const cookieFlags = (req, maxAge) =>
   `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
@@ -45,8 +48,36 @@ const clearSession = (res) => res.append('Set-Cookie', `${SESSION_COOKIE}=; Http
 // would break installation/updates.
 const OPEN_PATHS = new Set(['/login', '/api/login', '/api/logout', '/api/auth/required',
   '/favicon.svg', '/sw.js', '/manifest.webmanifest']);
+// Short client description for the auth log (which device/browser).
+const uaShort = (req) => {
+  const ua = String(req.headers['user-agent'] || '');
+  const browser = (ua.match(/(Firefox|Edg|OPR|Chrome|Safari)\/[\d]+/) || ['?'])[0];
+  const os = (ua.match(/Android|iPhone|iPad|Windows|Mac OS X|Linux/) || ['?'])[0];
+  return `${browser} on ${os}`;
+};
+// Log each distinct rejected session cookie once (the client keeps polling after
+// expiry); bounded so it can't grow without limit.
+const loggedRejects = new Set();
+function logRejectedSession(req, token) {
+  if (!token || loggedRejects.has(token)) return;
+  if (loggedRejects.size > 200) loggedRejects.clear();
+  loggedRejects.add(token);
+  console.log(`[auth] session cookie rejected (${auth.explainToken(token)}) on ${req.method} ${req.path} from ${clientIp(req)}, ${uaShort(req)}`);
+}
+
 app.use((req, res, next) => {
-  if (isAuthed(req) || OPEN_PATHS.has(req.path) || req.path.startsWith('/icons/')) return next();
+  const cookies = parseCookies(req);
+  const session = auth.verifyToken(cookies[SESSION_COOKIE]);
+  if (session) {
+    // Sliding renewal: keep an in-use browser logged in (and trusted).
+    if (!(Date.now() - (session.iat || 0) < SESSION_RENEW_MS)) {
+      setSession(req, res);
+      if (auth.totpEnabled() && auth.verifyTrust(cookies[TRUST_COOKIE], auth.getUsername())) setTrust(req, res);
+    }
+    return next();
+  }
+  if (OPEN_PATHS.has(req.path) || req.path.startsWith('/icons/')) return next();
+  logRejectedSession(req, cookies[SESSION_COOKIE]);
   if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'unauthorized' });
   return res.redirect('/login');
 });
@@ -82,12 +113,18 @@ app.post('/api/login', (req, res) => {
   const r = auth.checkLogin({ username, password, code, trusted });
   if (r.ok) {
     loginFails.delete(ip);
+    // Record why this browser had to log in again: its previous session cookie
+    // was absent (never set / dropped by the browser), expired, or invalidated.
+    const cookies = parseCookies(req);
+    console.log(`[auth] login ok from ${ip}, ${uaShort(req)}; previous session: ${auth.explainToken(cookies[SESSION_COOKIE])}; `
+      + `2FA: ${!auth.totpEnabled() ? 'off' : trusted ? 'skipped (trusted browser)' : cookies[TRUST_COOKIE] ? 'code (trust cookie invalid/expired)' : 'code (no trust cookie)'}`);
     setSession(req, res);
     // (Re)issue the 60-day trust cookie if asked, or slide it when already trusted.
     if (auth.totpEnabled() && (remember || trusted)) setTrust(req, res);
     return res.json({ ok: true });
   }
   loginFails.set(ip, [...(loginFails.get(ip) || []), Date.now()]);
+  if (r.error) console.log(`[auth] login failed (${r.error}) from ${ip}, ${uaShort(req)}`);
   if (r.error === 'not_configured') return res.status(503).json({ ok: false, error: 'not_configured' });
   if (r.totp_required) return res.status(401).json({ ok: false, totp_required: true, error: r.error });
   return res.status(401).json({ ok: false, error: r.error || 'bad_credentials' });
